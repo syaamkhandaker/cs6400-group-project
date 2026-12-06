@@ -153,6 +153,9 @@ def build_qasper_queries(
                 )
             )
             stats["questions_kept"] += 1
+            if floats:
+                # Kept, but part of its evidence (a figure or table) is not in the paragraph corpus.
+                stats["kept_with_figure_table_evidence"] += 1
 
     setup = {
         "dataset": "qasper",

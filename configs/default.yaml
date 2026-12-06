@@ -11,7 +11,7 @@ cache:
   batch_size: 256             # batch size used by scripts/build_cache.py
 
 sparse:
-  k1: 1.5
+  k1: 1.2
   b: 0.75
 
 retrieval:

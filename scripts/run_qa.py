@@ -46,6 +46,8 @@ METHOD_LABELS = {
     "bm25": "BM25",
     "dense": "Dense (MiniLM)",
     "hybrid": "Hybrid weighted",
+    "rrf": "Hybrid RRF",
+    "rrf_rerank": "RRF + CE rerank",
     "rerank": "Hybrid + CE rerank",
 }
 TABLE_COLS = [
@@ -78,9 +80,12 @@ def main() -> None:
     dense.precompute([qa["question"] for _, qa, _, _ in subset])
     bm25 = BM25Retriever(corpus, k1=args.bm25_k1, b=args.bm25_b)
     hybrid = HybridRetriever(dense, bm25, alpha=alpha, norm=args.norm, pool=args.pool, rrf_k=args.rrf_k)
-    retrievers = {"bm25": bm25, "dense": dense, "hybrid": hybrid}
-    if "rerank" in args.methods:
-        retrievers["rerank"] = RerankedHybridRetriever(hybrid, CrossEncoderReranker.from_config(config), n_candidates)
+    rrf = HybridRetriever(dense, bm25, alpha=0.5, pool=args.pool, method="rrf", rrf_k=args.rrf_k)
+    retrievers = {"bm25": bm25, "dense": dense, "hybrid": hybrid, "rrf": rrf}
+    if {"rerank", "rrf_rerank"} & set(args.methods):
+        reranker = CrossEncoderReranker.from_config(config)
+        retrievers["rerank"] = RerankedHybridRetriever(hybrid, reranker, n_candidates)
+        retrievers["rrf_rerank"] = RerankedHybridRetriever(hybrid, reranker, n_candidates, source="rrf")
     llm = OllamaLLM.from_yaml(args.config)
     print(f"LLM: {llm.config.model} (temperature {llm.config.temperature})")
 
@@ -147,6 +152,11 @@ def main() -> None:
         metrics = aggregate_qa(scored[method])
         hits = [s["context_has_gold"] for s in scored[method] if s["context_has_gold"] is not None]
         metrics["context_has_gold_rate"] = sum(hits) / len(hits) if hits else None
+        # Answer-F1 with and without a gold paragraph in the context, to separate retrieval from the reader.
+        for key, flag in (("f1_gold_in_context", True), ("f1_gold_not_in_context", False)):
+            f1s = [s["f1"] for s in scored[method] if s["context_has_gold"] is flag]
+            metrics[key] = sum(f1s) / len(f1s) if f1s else None
+            metrics[f"n_{key}"] = len(f1s)
         results["metrics"][METHOD_LABELS[method]] = metrics
     results["paired_bootstrap_f1"] = f1_bootstrap(
         {METHOD_LABELS[m]: [s["f1"] for s in scored[m]] for m in args.methods}, seed=args.seed

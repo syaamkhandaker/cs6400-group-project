@@ -77,23 +77,35 @@ def rerank_scores(reranker, query: str, corpus: Corpus, scope: np.ndarray, posit
 
 
 class RerankedHybridRetriever(_Base):
-    """Weighted and RRF candidates from ``hybrid``, reordered by the cross-encoder."""
+    """Fused candidates from ``hybrid``, reordered by the cross-encoder.
+
+    ``source`` picks the candidates: ``hybrid`` (weighted top-n merged with RRF
+    top-n, the proposed method), or ``weighted`` / ``rrf`` alone (ablations).
+    """
 
     name = "hybrid_rerank"
 
-    def __init__(self, hybrid: HybridRetriever, reranker, n_candidates: int = 30):
+    def __init__(self, hybrid: HybridRetriever, reranker, n_candidates: int = 30, source: str = "hybrid"):
+        if source not in ("hybrid", "weighted", "rrf"):
+            raise ValueError(f"Unknown candidate source {source!r}")
         self.corpus = hybrid.corpus
         self.hybrid = hybrid
         self.reranker = reranker
         self.n_candidates = n_candidates
+        self.source = source
 
     def candidates(self, query: str, scope: np.ndarray) -> np.ndarray:
-        """Scope positions of weighted-fusion top-n merged with RRF top-n."""
+        """Scope positions of the top-n candidates of ``source``."""
         h = self.hybrid
         d = h.dense.score(query, scope)
         s = h.bm25.score(query, scope)
         weighted = weighted_fusion(prepare_fusion(d, s, h.norm, h.pool), h.alpha)
-        return merge_candidates(weighted, rrf_fusion(d, s, h.pool, h.rrf_k), n=self.n_candidates)
+        rrf = rrf_fusion(d, s, h.pool, h.rrf_k)
+        if self.source == "weighted":
+            return top_n(weighted, self.n_candidates)
+        if self.source == "rrf":
+            return top_n(rrf, self.n_candidates)
+        return merge_candidates(weighted, rrf, n=self.n_candidates)
 
     def score(self, query: str, scope: np.ndarray) -> np.ndarray:
         """Cross-encoder scores for the candidates, ``-inf`` for every other chunk."""

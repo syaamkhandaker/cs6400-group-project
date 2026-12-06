@@ -18,8 +18,145 @@ Build the embedding caches once:
 
 ```bash
 python scripts/build_cache.py --dataset qasper --split validation
+python scripts/build_cache.py --dataset qasper --split test      # final report
 python scripts/build_cache.py --dataset scifact
 ```
+
+## Quick guide for each major component
+
+### Section 2 (Design and Implementation)
+
+**Section 2.1 (System Architecture)**
+- Relevant code: TODO
+- Experimental evidence: TODO
+
+**Section 2.2 (Proposed Approach)**
+
+*Chunking, sparse and dense scoring, fusion*
+- Relevant code: TODO
+- Experimental evidence: TODO
+
+*Reranking*
+- Relevant code:
+  - `src/rag/retrieval/rerank.py::merge_candidates()`: merges the top `n` chunks of weighted fusion and the top `n` of RRF without duplicates; these are the Union + CE candidates.
+  - `src/rag/retrieval/rerank.py::CrossEncoderReranker`: loads the cross-encoder and scores each (question, chunk with its title and section prefix) pair.
+  - `src/rag/retrieval/rerank.py::RerankedHybridRetriever`: scores the candidates with the cross-encoder and gives every other chunk minus infinity, so it is never returned. `source="hybrid"` is our method; `source="weighted"` and `source="rrf"` rerank one fused list alone (ablations).
+- Experimental evidence: Tables 1 and 2 (Sections 4.1 and 4.2).
+
+*Cited generation*
+- Relevant code:
+  - `src/rag/generation.py::build_prompt()`: labels the five context chunks `[P1]`...`[P5]` with their section names, then gives the question and the answer rules (a yes/no answer starts with Yes or No; exactly "Unanswerable" if the passages lack the answer; otherwise a short phrase in the passages' wording) and asks for an `Answer:` line and a `Citations:` line.
+  - `src/rag/generation.py::parse_answer()`: splits the reply into the answer and the cited labels, and maps each label back to its chunk id.
+  - `src/rag/generation.py::answer_with_citations()`: builds the prompt, calls the LLM and parses the reply.
+  - `scripts/run_qa.py::main()`: takes the five best paragraphs (each represented by its best chunk) as the context, and stores each citation with its chunk id, paper, section and text.
+- Experimental evidence: Table 3 and the two examples (Section 4.3).
+
+**Section 2.3 (Implementation Details)**
+- Relevant code: TODO
+- Experimental evidence: TODO
+
+### Section 3 (Experimental Setup)
+
+**Section 3.1 (Benchmarks and Evaluation Scope)**
+- Relevant code: TODO
+- Experimental evidence: TODO
+
+**Section 3.2 (Baselines and Tuning)**
+- Relevant code: TODO
+- Experimental evidence: TODO
+
+**Section 3.3 (Metrics)**
+
+*Retrieval metrics*
+- Relevant code: TODO
+- Experimental evidence: TODO
+
+*QA and provenance metrics*
+- Relevant code:
+  - `src/rag/eval/qa_metrics.py::normalize_answer()`, `token_f1()`: lowercase the answer, remove punctuation and the articles a, an and the, then compute token F1 against one reference.
+  - `src/rag/eval/qa_metrics.py::qasper_references()`: turns each annotation into one reference answer with its type (extractive, abstractive, yes/no, unanswerable).
+  - `src/rag/eval/qa_metrics.py::score_prediction()`: Answer-F1 is the best token F1 over the references, counted under that reference's type; the yes/no answer and the unanswerable decision are judged against the first annotation.
+  - `src/rag/eval/qa_metrics.py::aggregate_qa()`: averages the scores per method, overall and by answer type.
+  - `scripts/run_qa.py::main()`: gold in context and cites gold, by comparing the five context paragraphs and the cited paragraphs with the question's gold paragraphs.
+- Experimental evidence: Table 3 (Section 4.3).
+
+*System performance*: the time are listed under Section 4.4.
+
+**Section 3.4 (Environment)**
+- Relevant code: TODO
+- Experimental evidence: TODO
+
+### Section 4 (Evaluation)
+
+`bash experiments/run_final.sh` reruns every experiment in this section. It chooses alpha and `n` on tuning data only (the QASPER validation tune fold and the SciFact training claims), evaluates the QASPER test split once with those settings, runs the end-to-end QA, and copies the result files the report cites to `experiments/final_results/`. The command for each single run is under [Retrieval evaluation](#retrieval-evaluation) and [End-to-end QA](#end-to-end-qa).
+
+`python scripts/report_tables.py` turns those result files into Tables 1 to 4 and prints them as LaTeX. It only reads the saved numbers. It picks the report's columns, renames the methods as below, and marks the best values in Tables 1 and 3 and the intervals that exclude zero in Table 2. For Table 4 it divides the batched query-embedding time by the number of queries and gives the range of generation time over the first five QA methods. Add `--results-dir results` to read a fresh run instead of `experiments/final_results/`, and `--out <file>` to save the output. 
+
+Method names in the code and result files differ from the report (QA files drop the `(alpha=...)` and `(n=...)` suffixes):
+
+| Final report | Code and result files |
+|---|---|
+| Dense | `Dense (MiniLM)` |
+| Weighted fusion | `Hybrid weighted (alpha=...)` |
+| RRF | `Hybrid RRF` |
+| BM25 + CE, Dense + CE | `BM25 + CE rerank (n=...)`, `Dense + CE rerank (n=...)` |
+| Weighted + CE, RRF + CE | `Weighted + CE rerank (n=...)`, `RRF + CE rerank (n=...)` |
+| Union + CE (ours) | `Hybrid + CE rerank (n=...)` |
+
+**Section 4.1 (Retrieval Quality): Table 1**
+- Relevant code:
+  - `scripts/run_eval.py::main()`: loads the cached chunks and the gold evidence, runs BM25, dense, weighted fusion and RRF, chooses alpha and `n` on the tune fold (on the test split both are fixed by `--alpha` and `--rerank-n`), computes the metrics on the test fold, and writes the result files.
+  - `scripts/run_eval.py::_rerank_pass()`: rescores the top `n` chunks of each list with the cross-encoder, giving the five CE rows.
+  - `experiments/run_final.sh`, steps 1 and 2: chooses and freezes alpha and `n`, runs SciFact, then evaluates the QASPER test split in paper and global scope.
+- Experimental evidence: `test` in `experiments/final_results/results_qasper_paper_test.json` (paper scope), `results_qasper_global_test.json` (global scope) and `results_scifact_global_final.json` (SciFact). The frozen settings are `selected_alpha` and `rerank.selected_n` in `results_qasper_paper_val.json` and `results_qasper_global_val.json`.
+
+**Section 4.2 (Which Component Helps?): Table 2**
+- Relevant code:
+  - `scripts/run_eval.py::_rerank_pass()`, the `sources` dictionary: the candidates given to the same cross-encoder (the union of weighted fusion and RRF, weighted fusion alone, RRF alone, BM25, dense).
+  - `scripts/run_eval.py::main()`, the `comparisons` list: the pairs of methods compared in Table 2.
+  - `src/rag/eval/metrics.py::paired_bootstrap()`: the mean per-query difference between two methods, with a 95% percentile bootstrap interval (5,000 resamples).
+- Experimental evidence: the `[ndcg@10]` entries of `paired_bootstrap_test` (`mean_diff`, `ci_low`, `ci_high`) in the three test files of Section 4.1.
+
+**Section 4.3 (End-to-End QA and Provenance): Table 3 and the two examples**
+- Relevant code:
+  - `scripts/run_qa.py::_sample_questions()`: draws the 200 test questions with a fixed seed (13), skipping answerable questions whose only evidence is a figure or table.
+  - `scripts/run_qa.py::main()`: builds the six retrievers, answers each question with each of them through `src/rag/generation.py::answer_with_citations()`, scores the answers, records whether the context and the citations contain a gold paragraph, and writes every answer with its cited chunks.
+  - `src/rag/eval/qa_metrics.py`: scores the answers (see Section 3.3).
+  - `scripts/run_qa.py::f1_bootstrap()`: paired bootstrap of Answer-F1 between methods.
+- Experimental evidence: step 3 of `experiments/run_final.sh`. Table 3 is `metrics` in `experiments/final_results/qa_results_qasper_test.json`: F1, Extr., Abstr., Y/N, Unans., Ctx and Cite are `answer_f1`, `f1_extractive`, `f1_abstractive`, `yes_no_em`, `unanswerable_acc`, `context_has_gold_rate` and `cites_gold_rate`. The Answer-F1 intervals are `paired_bootstrap_f1`, and the F1 split by gold in context is `f1_gold_in_context` and `f1_gold_not_in_context`. The two examples come from `experiments/final_results/qa_per_question_qasper_test.jsonl` (`answer`, `citations` and `retrieved_chunk_ids` under `Hybrid + CE rerank`, and under `BM25` for the first): "what crowdsourcing platform did they use?" (paper 1911.01214) and "What type of model do they train?" (paper 1703.04009).
+
+**Section 4.4 (System Performance): Table 4**
+- Relevant code: timers in `scripts/run_eval.py::main()` (BM25 index build, query embedding, dense and BM25 scoring), in `scripts/run_eval.py::_rerank_pass()` (cross-encoder), and around retrieval and generation in `scripts/run_qa.py::main()`.
+- Experimental evidence: in the three test files of Section 4.1, chunks indexed is `corpus.chunks`; BM25 index build, dense scoring and BM25 scoring are `latency.bm25_index_build_s`, `latency.dense_score_ms_per_query` and `latency.bm25_score_ms_per_query`; query embedding is `latency.query_embedding_total_s` divided by `n_queries.tune` + `n_queries.test`; CE rerank is `latency.hybrid_rerank_ms_per_query_at_max_n`, and its pairs are `rerank.pairs_per_query` under `rerank[hybrid,n=...]`. LLM generation is `generate` in `latency_ms_per_question` of `qa_results_qasper_test.json`, over the first five methods. The sixth, `Hybrid + CE rerank`, is left out: its prompt usually equals the previous method's, so Ollama answers it from its prompt cache.
+
+**Section 4.5 (Analysis)**
+- Relevant code: no new code written for this part. It reads Tables 1 to 3 and the examples of Section 4.3.
+
+### Section 5 (Lessons Learned)
+
+- Relevant code: No new code written
+
+### Contributions
+
+**Hongyu Liu**
+- Wrote:
+  - `src/rag/retrieval/rerank.py`: cross-encoder reranking of the fused candidates (Union + CE, and the Weighted + CE and RRF + CE ablations).
+  - `src/rag/generation.py`: the cited-answer prompt and the parsing of the answer and its citations.
+  - `src/rag/eval/qa_metrics.py`: QASPER Answer-F1, yes/no and unanswerable scoring.
+  - `scripts/run_qa.py`: end-to-end QA on the 200 QASPER test questions.
+  - `experiments/run_final.sh`: runs every experiment in Section 4 and keeps the result files.
+  - `scripts/report_tables.py`: prints Tables 1 to 4 from the result files.
+- Modified:
+  - `scripts/run_eval.py`: added `_rerank_pass()` (the cross-encoder rows and their timing); for the final report, the Weighted + CE and RRF + CE rows, their bootstrap comparisons, and `--alpha`.
+
+**Jacob Chien**
+- Wrote: TODO
+- Modified: TODO
+
+**Syaam Khandaker**
+- Wrote: TODO
+- Modified: TODO
+
 
 ## Retrieval evaluation
 
@@ -37,6 +174,10 @@ python scripts/run_eval.py --dataset scifact
 
 # Any of the above with cross-encoder reranking
 python scripts/run_eval.py --dataset qasper --split validation --scope paper --rerank
+
+# Final report: QASPER test split, with alpha and n fixed on validation
+python scripts/run_eval.py --dataset qasper --split test --scope paper --tune-frac 0 --alpha 0.7 --rerank --rerank-n 20 --tag test
+python scripts/run_eval.py --dataset qasper --split test --scope global --tune-frac 0 --alpha 0.5 --rerank --rerank-n 30 --tag test
 ```
 
 Useful options:
@@ -47,6 +188,7 @@ Useful options:
 | `--seed` | 13 | Seed for paper sampling and the bootstrap |
 | `--tune-frac` | 0.3 | Fraction of sampled papers used to choose alpha |
 | `--alpha-grid` | 0.0 to 1.0 by 0.1 | Alpha values swept for weighted fusion |
+| `--alpha` | none | Fix alpha (chosen on validation) instead of choosing it on the tune fold; used with `--tune-frac 0` on the test split |
 | `--norm` | `minmax` | Score normalisation: `minmax` or `zscore` |
 | `--pool` | 100 | Candidates taken from each retriever before fusion |
 | `--bm25-field` | `text` | `text` (with title/section prefix) or `body` |
@@ -94,6 +236,9 @@ Each run writes three files to `results/`, named by dataset and scope (for examp
 ```bash
 python scripts/run_eval.py --dataset qasper --split validation --scope paper --rerank
 python scripts/run_qa.py --split validation --num-questions 200
+
+# Final report: 200 QASPER test questions, with the settings fixed on validation
+python scripts/run_qa.py --split test --tune-frac 0 --num-questions 200 --alpha 0.7 --rerank-n 20 --tag test
 ```
 
 - **Subset.** 200 questions are drawn at random (fixed seed) from the papers in the retrieval test fold, so they were not used to choose alpha or n. Questions answered only by a figure or table are skipped; unanswerable questions are kept.
@@ -118,14 +263,22 @@ The first command runs all tests. The second retrieves SciFact passages and asks
 ## Layout
 
 ```
+experiments/
+  run_final.sh         reruns every experiment in the final report
+  final_results/       result files behind Tables 1 to 4
 scripts/
   download_data.py     fetch QASPER and SciFact
   build_cache.py       chunk papers, embed, save cache
   run_eval.py          baseline, hybrid and reranked retrieval evaluation
   run_qa.py            end-to-end QASPER QA with citations
+  report_tables.py     Tables 1 to 4 as LaTeX, from the result files
 src/rag/
   chunking.py, embeddings.py, cache.py, config.py, llm.py
   generation.py        cited-answer prompt and reply parsing
+  data/
+    papers.py          document loader for both benchmarks
+    qasper.py          QASPER papers, questions, answers and evidence
+    scifact.py         SciFact abstracts and test queries
   retrieval/
     pipeline.py        dense retrieval + LLM answer
     corpus.py          shared chunked corpus and ranking units

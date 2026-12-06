@@ -7,8 +7,12 @@ reported on the test fold only.
 
 ``--rerank`` adds the proposal's full method: weighted top-n plus RRF top-n,
 merged and reordered by a cross-encoder. The candidate count n is selected on
-the tune fold like alpha. BM25 top-n and dense top-n through the same
-cross-encoder are reported as ablations of the candidate source.
+the tune fold like alpha. BM25 top-n, dense top-n, weighted top-n alone and RRF
+top-n alone through the same cross-encoder are reported as ablations of the
+candidate source.
+
+For a final run on a held-out split, fix the settings chosen on validation and
+report on every paper: ``--tune-frac 0 --alpha 0.7 --rerank-n 20``.
 
 Examples::
 
@@ -16,6 +20,7 @@ Examples::
     python scripts/run_eval.py --dataset qasper --split validation --scope global --num-papers 100
     python scripts/run_eval.py --dataset scifact
     python scripts/run_eval.py --dataset scifact --rerank
+    python scripts/run_eval.py --dataset qasper --split test --tune-frac 0 --alpha 0.7 --rerank --rerank-n 20
 """
 
 from __future__ import annotations
@@ -59,7 +64,7 @@ def alpha_name(a: float) -> str:
 
 
 def rerank_name(source: str, n: int) -> str:
-    """Internal key for a rerank row; source is "hybrid", "dense" or "bm25"."""
+    """Internal key for a rerank row; source is "hybrid", "weighted", "rrf", "dense" or "bm25"."""
     return f"rerank[{source},n={n}]"
 
 
@@ -99,6 +104,8 @@ def main() -> None:
     bm25_build_s = time.perf_counter() - t0
 
     alphas = [round(float(a), 4) for a in args.alpha_grid]
+    if args.alpha is not None and round(args.alpha, 4) not in alphas:
+        alphas.append(round(args.alpha, 4))
     per_query: dict[str, list] = defaultdict(list)
     tops: dict[str, list] = defaultdict(list)
     lat = {"dense": 0.0, "bm25": 0.0}
@@ -119,8 +126,10 @@ def main() -> None:
     def fold_mean(name: str, fold: str) -> dict:
         return aggregate([per_query[name][i] for i in folds[fold]])
 
-    # Select alpha on the tune fold only.
-    if folds["tune"]:
+    # Select alpha on the tune fold only, unless it was fixed on another split.
+    if args.alpha is not None:
+        tune_curve, best_alpha = {}, round(args.alpha, 4)
+    elif folds["tune"]:
         tune_curve = {a: fold_mean(alpha_name(a), "tune")[args.select_metric] for a in alphas}
         best_alpha = max(alphas, key=lambda a: (tune_curve[a], -abs(a - 0.5)))
     else:
@@ -136,8 +145,9 @@ def main() -> None:
         hyb_label: best,
         "Hybrid RRF": "hybrid_rrf",
     }
-    # (method, baseline) pairs for the paired bootstrap.
+    # (method, baseline) pairs for the paired bootstrap: each fusion method against each baseline.
     comparisons = [(hyb_label, base) for base in ("BM25", "Dense (MiniLM)", "Hybrid RRF")]
+    comparisons += [("Hybrid RRF", base) for base in ("BM25", "Dense (MiniLM)")]
 
     # Rerank rows use the alpha chosen above; n is chosen the same way, on the tune fold only.
     rerank = {}
@@ -151,12 +161,17 @@ def main() -> None:
         best_n = max(args.rerank_n, key=lambda n: (n_curve[n], -n)) if n_curve else max(args.rerank_n)
         print(f"Selected rerank n={best_n} on tune fold by {args.select_metric}")
         rr_label = f"Hybrid + CE rerank (n={best_n})"
+        w_label, rrf_label = f"Weighted + CE rerank (n={best_n})", f"RRF + CE rerank (n={best_n})"
         reported.update({
             f"BM25 + CE rerank (n={best_n})": rerank_name("bm25", best_n),
             f"Dense + CE rerank (n={best_n})": rerank_name("dense", best_n),
+            w_label: rerank_name("weighted", best_n),
+            rrf_label: rerank_name("rrf", best_n),
             rr_label: rerank_name("hybrid", best_n),
         })
-        comparisons += [(rr_label, base) for base in ("BM25", "Dense (MiniLM)", hyb_label)]
+        # The full method against each baseline, and each component with and without the cross-encoder.
+        comparisons += [(rr_label, base) for base in ("BM25", "Dense (MiniLM)", hyb_label, w_label, rrf_label)]
+        comparisons += [(w_label, hyb_label), (rrf_label, "Hybrid RRF")]
         rerank.update({"selected_n": best_n, "n_curve_tune": {str(n): v for n, v in n_curve.items()}})
 
     test_results = {label: fold_mean(name, "test") for label, name in reported.items()}
@@ -257,8 +272,15 @@ def _rerank_pass(args, config, corpus, queries, dense, bm25, alpha, ks, per_quer
         if len(extra):
             ce[extra] = rerank_scores(reranker, q.text, corpus, scope, extra)[extra]
         for n in args.rerank_n:
-            # Proposed candidates (hybrid) and the two single-retriever ablations.
-            sources = {"hybrid": merge_candidates(weighted, rrf, n=n), "dense": top_n(d, n), "bm25": top_n(s, n)}
+            # Proposed candidates (hybrid), each fusion list alone, and the two single-retriever ablations.
+            # Weighted and RRF top-n are subsets of the hybrid candidates, so they need no new CE scores.
+            sources = {
+                "hybrid": merge_candidates(weighted, rrf, n=n),
+                "weighted": top_n(weighted, n),
+                "rrf": top_n(rrf, n),
+                "dense": top_n(d, n),
+                "bm25": top_n(s, n),
+            }
             for source, positions in sources.items():
                 # Keep the cross-encoder scores of this source's candidates; the rest is -inf.
                 masked = np.full(len(scope), -np.inf, dtype=np.float32)
@@ -318,6 +340,8 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--pool", type=int, default=100)
     p.add_argument("--rrf-k", type=int, default=60)
     p.add_argument("--alpha-grid", type=float, nargs="+", default=[i / 10 for i in range(11)])
+    p.add_argument("--alpha", type=float, default=None,
+                   help="Fix alpha (chosen on another split) instead of selecting it on the tune fold.")
     p.add_argument("--select-metric", default="ndcg@10")
     p.add_argument("--rerank", action="store_true", help="Add cross-encoder reranking rows.")
     p.add_argument("--rerank-n", type=int, nargs="+", default=[10, 20, 30],
