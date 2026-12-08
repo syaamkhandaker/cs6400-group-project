@@ -176,8 +176,27 @@ Method names in the code and result files differ from the report (QA files drop 
 **Section 4.5 (Analysis)**
 - Relevant code: no new code written for this part. It reads Tables 1 to 3 and the examples of Section 4.3.
 
-Note: Every code file was at least partly AI-assisted. 
 
+## Attribution
+
+### Datasets
+- QASPER, `scripts/download_data.py` downloads it from the official release.
+- BEIR-SciFact, `scripts/download_data.py` downloads it from the BEIR release.
+
+### Pretrained models
+- Embedder: `sentence-transformers/all-MiniLM-L6-v2` from Hugging Face.
+- Reranker: `cross-encoder/ms-marco-MiniLM-L-6-v2` from Hugging Face, a cross-encoder trained on MS MARCO passage ranking.
+- LLM: Meta `llama3.2` (3B), run locally with Ollama.
+
+### Methods and code from other sources
+- `src/rag/retrieval/bm25.py`: we wrote BM25 from scratch. The IDF follows the Lucene/BEIR variant, the stopword list is Lucene's English stopword list (copied into the file), and stemming uses NLTK's `PorterStemmer`.
+- `src/rag/retrieval/retrievers.py`: Reciprocal Rank Fusion with the constant k = 60.
+- `src/rag/eval/qa_metrics.py`: answer normalization, token F1 and the per-type Answer-F1 are adapted from the official QASPER evaluator (`qasper_evaluator.py`).
+
+### AI-generated code
+We used AI coding tools for several parts of the code. Section 6 of the report describes how we checked it.
+
+We used AI coding tools (Claude Code and Codex) mainly for the evaluation and experiment code. These files are implemented with substantial AI assistance: cross-encoder reranking (`src/rag/retrieval/rerank.py`); cited answer generation and QA scoring (`src/rag/generation.py`, `src/rag/eval/qa_metrics.py`, `scripts/run_qa.py`), the rerank ablations and bootstrap comparisons in `scripts/run_eval.py`, and the scripts that run the final experiments and build the report tables (`experiments/run_final.sh`, `scripts/report_tables.py`). And every code file was at least partly AI-assisted. 
 
 ## Retrieval evaluation
 
