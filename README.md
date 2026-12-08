@@ -183,7 +183,7 @@ Method names in the code and result files differ from the report (QA files drop 
 **Section 4.5 (Analysis)**
 - Relevant code: no new code written for this part. It reads Tables 1 to 3 and the examples of Section 4.3.
 
-Note: Every code file was at least partly AI-generated. 
+Note: Every code file was at least partly AI-assisted. 
 
 
 ## Retrieval evaluation
