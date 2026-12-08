@@ -33,8 +33,45 @@ python scripts/build_cache.py --dataset scifact
 **Section 2.2 (Proposed Approach)**
 
 *Chunking, sparse and dense scoring, fusion*
-- Relevant code: TODO
-- Experimental evidence: TODO
+- Relevant code:
+
+    - `src/rag/chunking.py` (`Chunk`): splits each paragraph or abstract into chunks of at most 200 MiniLM tokens, with a title/section prefix; windows of a split paragraph share one parent paragraph. 
+    - `src/rag/embeddings.py` (`HuggingFaceEmbedder`): embeds chunks and queries with all-MiniLM-L6-v2 (384-d, unit-normalized). 
+    - `scripts/build_cache.py`, `src/rag/cache.py`: chunk each dataset, embed, and save `chunks.jsonl` and `vectors.npy` once, so every method reads the same chunks.
+    - `src/rag/retrieval/corpus.py` (`Corpus`, `unit_of`, `Corpus.scope`): shared chunked corpus; maps chunks to ranking units (QASPER paragraph, SciFact abstract); restricts a query to one paper (paper scope) or the whole corpus (global scope).
+    - Sparse scoring
+        - `src/rag/retrieval/bm25.py` (`BM25Index`, `make_tokenizer`): BM25 from scratch with stopwords, Porter stemming, and a sparse chunk-by-term weight matrix (k1 = 1.2, b = 0.75).
+        - `src/rag/retrieval/retrievers.py` (`BM25Retriever`): scores every chunk in scope.
+    - Dense scoring
+        - `src/rag/retrieval/retrievers.py` (`DenseRetriever`): exact cosine similarity as a matrix product over the cached vectors; `precompute` embeds queries in batches.
+    - Fusion
+        - `retrievers.py::prepare_fusion`, `_normalize`, `_top_pool`: min-max normalization over each retriever's top-100 pool.
+        - `retrievers.py::weighted_fusion`: alpha * dense_norm + (1 - alpha) * bm25_norm over the union of the two pools.
+        - `retrievers.py::rrf_fusion`: 0.5/(K + rank_d) + 0.5/(K + rank_s), ranks within the pool only (P = 100, K = 60).
+        - `retrievers.py::HybridRetriever`: wraps both fusion methods behind one `score()`.
+    - Chunks to units
+        - `retrievers.py::rank_units`: collapses chunk scores to paragraphs or abstracts by max score and returns the best chunk of each.
+
+- Experimental evidence:
+- - Scripts and config
+        - `experiments/run_final.sh`: reruns everything. Step 1 builds the caches (`scripts/build_cache.py`) and tunes on the tune folds. Step 2 runs the frozen settings on the test sets.
+        - `scripts/run_eval.py`: evaluates BM25, dense, weighted fusion and RRF on the same cached chunks. It also does the α sweep.
+        - `scripts/report_tables.py`: builds Tables 1 to 4 from the result files.
+    - Table 1 (retrieval quality: BM25, Dense, Weighted fusion, RRF rows; the CE rows belong to the reranking section)
+        - `experiments/final_results/results_qasper_paper_test.json`
+        - `experiments/final_results/results_qasper_global_test.json`
+        - `experiments/final_results/results_scifact_global_final.json`
+        - Field: `test`
+    - Table 2 (fusion without reranking: weighted vs. BM25, weighted vs. dense, RRF vs. BM25, RRF vs. dense, weighted vs. RRF)
+        - Same three files, field `paired_bootstrap_test`, entries ending in `[ndcg@10]`
+    - Table 4 (indexing and scoring cost)
+        - Same three files, fields `corpus.chunks`, `latency.bm25_index_build_s`, `latency.dense_score_ms_per_query`, `latency.bm25_score_ms_per_query`, `latency.query_embedding_total_s`
+    - Choosing the fusion weight α (the weighted-fusion tuning curves)
+        - `results_qasper_paper_val.json`, `results_qasper_global_val.json`, `results_scifact_global_final.json`
+        - Fields `alpha_curve_tune` and `selected_alpha`
+    - Normalization ablation (min-max vs. z-score)
+        - `results_qasper_paper_val_zscore.json`, `results_scifact_global_zscore.json`
+
 
 *Reranking*
 - Relevant code:
@@ -52,39 +89,53 @@ python scripts/build_cache.py --dataset scifact
 - Experimental evidence: Table 3 and the two examples (Section 4.3).
 
 **Section 2.3 (Implementation Details)**
-- Relevant code: TODO
+- Relevant code:
 - Experimental evidence: TODO
 
 ### Section 3 (Experimental Setup)
-
-**Section 3.1 (Benchmarks and Evaluation Scope)**
-- Relevant code: TODO
-- Experimental evidence: TODO
-
-**Section 3.2 (Baselines and Tuning)**
-- Relevant code: TODO
-- Experimental evidence: TODO
-
-**Section 3.3 (Metrics)**
-
-*Retrieval metrics*
-- Relevant code: TODO
-- Experimental evidence: TODO
-
-*QA and provenance metrics*
+**Section 3.1: Benchmarks (QASPER and BEIR-SciFact**
 - Relevant code:
-  - `src/rag/eval/qa_metrics.py::normalize_answer()`, `token_f1()`: lowercase the answer, remove punctuation and the articles a, an and the, then compute token F1 against one reference.
-  - `src/rag/eval/qa_metrics.py::qasper_references()`: turns each annotation into one reference answer with its type (extractive, abstractive, yes/no, unanswerable).
-  - `src/rag/eval/qa_metrics.py::score_prediction()`: Answer-F1 is the best token F1 over the references, counted under that reference's type; the yes/no answer and the unanswerable decision are judged against the first annotation.
-  - `src/rag/eval/qa_metrics.py::aggregate_qa()`: averages the scores per method, overall and by answer type.
-  - `scripts/run_qa.py::main()`: gold in context and cites gold, by comparing the five context paragraphs and the cited paragraphs with the question's gold paragraphs.
-- Experimental evidence: Table 3 (Section 4.3).
+    - `scripts/download_data.py`: fetches QASPER and SciFact.
+    - `src/rag/data/qasper.py`, `src/rag/data/scifact.py`, `src/rag/data/papers.py`: load papers, questions, evidence, abstracts and test queries for both benchmarks. **[CONFIRM function names]**
+    - `src/rag/eval/tasks.py::build_qasper_queries`: builds the QASPER retrieval queries. It draws a seeded paper-level sample, splits it by paper into tune and test folds (30% tune, seed 13), and drops unanswerable questions, figure/table-only evidence, and questions with no matched evidence. Paper scope vs. global scope is set by `doc_id`.
+    - `src/rag/eval/tasks.py::_EvidenceMatcher`: maps evidence text to paragraphs (see 3.3).
+    - `src/rag/eval/tasks.py::build_scifact_queries`: builds SciFact queries from the train qrels (tune) and test qrels (report), keeping claims with a positive-score relevant abstract in the cache.
+    - `scripts/run_qa.py::_sample_questions`: draws the 200-question QA subset (seeded sample from the test papers; keeps unanswerable questions, drops figure/table-only ones).
+- Experimental evidence:
+    - Split sizes, filtering counts and evidence-match rate: the `setup` field (`stats`, `evidence_match_rate`, `num_papers_sampled`, `tune_papers`, `test_papers`) in `experiments/final_results/results_qasper_paper_val.json`, `results_qasper_paper_test.json` and `results_qasper_global_test.json`; for SciFact, `setup.stats` (809 tune, 300 test) in `results_scifact_global_final.json`.
+    - QA subset: `subset_stats` in `qa_results_qasper_test.json` (1,451 test questions, 62 excluded, 1,389 eligible, 200 sampled), and `qa_per_question_qasper_test.jsonl`.
+    - Corpus sizes: `corpus` field in the same files (Table 4).
+    - Run by: `experiments/run_final.sh` (steps 1 and 2).
+
+**Section 3.2: Baselines (BM25 and dense**
+- Relevant code: same files as *Chunking, sparse and dense scoring, fusion* in Section 2.2 (`bm25.py`, `retrievers.py::BM25Retriever` and `DenseRetriever`, `corpus.py`). Baselines use the same chunks, cache and `rank_units` as the proposed method.
+- Experimental evidence:
+    - Table 1, rows BM25 and Dense: field `test` in `results_qasper_paper_test.json`, `results_qasper_global_test.json`, `results_scifact_global_final.json`.
+    - Cross-encoder versions of each baseline (BM25 + CE, Dense + CE), same files and field. Produced by `scripts/run_eval.py::_rerank_pass`.
+    - BM25 parameters: `scripts/run_eval.py` (`--bm25-k1`, `--bm25-b`) and the `sparse` block of the config.
+
+**Section 3.3: Metrics and Evaluation Methodology**
+- Relevant code:
+    - Retrieval metrics
+        - `src/rag/eval/metrics.py::query_metrics`: Recall, Precision, Hit and nDCG at each k, plus MRR, over ranked units with binary (QASPER) or qrel-score (SciFact) gains.
+        - `metrics.py::aggregate`: macro average over queries.
+        - `metrics.py::paired_bootstrap`: mean difference with a 95% percentile CI (5,000 resamples).
+    - Matching retrieved passages to ground truth
+        - `tasks.py::_EvidenceMatcher`, `_paragraph_units`, `_f1`: exact normalized match, otherwise best token-F1 at or above τ = 0.9, against the paragraph text.
+        - `retrievers.py::rank_units` and `corpus.py::unit_of`: map retrieved chunks to parent paragraphs or abstracts before scoring.
+
+    - QA and provenance metrics
+      - `src/rag/eval/qa_metrics.py::normalize_answer()`, `token_f1()`: lowercase the answer, remove punctuation and the articles a, an and the, then compute token F1 against one reference.
+      - `src/rag/eval/qa_metrics.py::qasper_references()`: turns each annotation into one reference answer with its type (extractive, abstractive, yes/no, unanswerable).
+      - `src/rag/eval/qa_metrics.py::score_prediction()`: Answer-F1 is the best token F1 over the references, counted under that reference's type; the yes/no answer and the unanswerable decision are judged against the first annotation.
+      - `src/rag/eval/qa_metrics.py::aggregate_qa()`: averages the scores per method, overall and by answer type.
+      - `scripts/run_qa.py::main()`: gold in context and cites gold, by comparing the five context paragraphs and the cited paragraphs with the question's gold paragraphs.
+  - Experimental evidence: Table 3 (Section 4.3).
 
 *System performance*: the time are listed under Section 4.4.
 
 **Section 3.4 (Environment)**
-- Relevant code: TODO
-- Experimental evidence: TODO
+No Code
 
 ### Section 4 (Evaluation)
 
@@ -132,30 +183,7 @@ Method names in the code and result files differ from the report (QA files drop 
 **Section 4.5 (Analysis)**
 - Relevant code: no new code written for this part. It reads Tables 1 to 3 and the examples of Section 4.3.
 
-### Section 5 (Lessons Learned)
-
-- Relevant code: No new code written
-
-### Contributions
-
-**Hongyu Liu**
-- Wrote:
-  - `src/rag/retrieval/rerank.py`: cross-encoder reranking of the fused candidates (Union + CE, and the Weighted + CE and RRF + CE ablations).
-  - `src/rag/generation.py`: the cited-answer prompt and the parsing of the answer and its citations.
-  - `src/rag/eval/qa_metrics.py`: QASPER Answer-F1, yes/no and unanswerable scoring.
-  - `scripts/run_qa.py`: end-to-end QA on the 200 QASPER test questions.
-  - `experiments/run_final.sh`: runs every experiment in Section 4 and keeps the result files.
-  - `scripts/report_tables.py`: prints Tables 1 to 4 from the result files.
-- Modified:
-  - `scripts/run_eval.py`: added `_rerank_pass()` (the cross-encoder rows and their timing); for the final report, the Weighted + CE and RRF + CE rows, their bootstrap comparisons, and `--alpha`.
-
-**Jacob Chien**
-- Wrote: TODO
-- Modified: TODO
-
-**Syaam Khandaker**
-- Wrote: TODO
-- Modified: TODO
+Note: Every code file was at least partly AI-generated. 
 
 
 ## Retrieval evaluation
