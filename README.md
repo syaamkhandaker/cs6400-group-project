@@ -26,10 +26,6 @@ python scripts/build_cache.py --dataset scifact
 
 ### Section 2 (Design and Implementation)
 
-**Section 2.1 (System Architecture)**
-- Relevant code: TODO
-- Experimental evidence: TODO
-
 **Section 2.2 (Proposed Approach)**
 
 *Chunking, sparse and dense scoring, fusion*
@@ -53,7 +49,7 @@ python scripts/build_cache.py --dataset scifact
         - `retrievers.py::rank_units`: collapses chunk scores to paragraphs or abstracts by max score and returns the best chunk of each.
 
 - Experimental evidence:
-- - Scripts and config
+    - Scripts and config
         - `experiments/run_final.sh`: reruns everything. Step 1 builds the caches (`scripts/build_cache.py`) and tunes on the tune folds. Step 2 runs the frozen settings on the test sets.
         - `scripts/run_eval.py`: evaluates BM25, dense, weighted fusion and RRF on the same cached chunks. It also does the α sweep.
         - `scripts/report_tables.py`: builds Tables 1 to 4 from the result files.
@@ -88,15 +84,12 @@ python scripts/build_cache.py --dataset scifact
   - `scripts/run_qa.py::main()`: takes the five best paragraphs (each represented by its best chunk) as the context, and stores each citation with its chunk id, paper, section and text.
 - Experimental evidence: Table 3 and the two examples (Section 4.3).
 
-**Section 2.3 (Implementation Details)**
-- Relevant code:
-- Experimental evidence: TODO
 
 ### Section 3 (Experimental Setup)
 **Section 3.1: Benchmarks (QASPER and BEIR-SciFact**
 - Relevant code:
     - `scripts/download_data.py`: fetches QASPER and SciFact.
-    - `src/rag/data/qasper.py`, `src/rag/data/scifact.py`, `src/rag/data/papers.py`: load papers, questions, evidence, abstracts and test queries for both benchmarks. **[CONFIRM function names]**
+    - `src/rag/data/qasper.py`, `src/rag/data/scifact.py`, `src/rag/data/papers.py`: load papers, questions, evidence, abstracts and test queries for both benchmarks. 
     - `src/rag/eval/tasks.py::build_qasper_queries`: builds the QASPER retrieval queries. It draws a seeded paper-level sample, splits it by paper into tune and test folds (30% tune, seed 13), and drops unanswerable questions, figure/table-only evidence, and questions with no matched evidence. Paper scope vs. global scope is set by `doc_id`.
     - `src/rag/eval/tasks.py::_EvidenceMatcher`: maps evidence text to paragraphs (see 3.3).
     - `src/rag/eval/tasks.py::build_scifact_queries`: builds SciFact queries from the train qrels (tune) and test qrels (report), keeping claims with a positive-score relevant abstract in the cache.
